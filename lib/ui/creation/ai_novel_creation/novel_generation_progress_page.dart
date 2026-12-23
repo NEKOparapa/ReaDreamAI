@@ -23,6 +23,7 @@ enum ChapterStatus { pending, planning, generating, completed, error }
 
 // 定义章节生成信息的模型
 class ChapterGenerationInfo {
+  final cardKey = GlobalKey();
   ChapterStatus status;
   String? content;
   int charCount;
@@ -73,8 +74,6 @@ class _NovelGenerationProgressPageState
   bool _isSaving = false;
 
   late List<ChapterGenerationInfo> _chapterInfos;
-  // 主滚动控制器
-  final ScrollController _scrollController = ScrollController();
   // 日志专用滚动控制器
   final ScrollController _logScrollController = ScrollController();
 
@@ -138,7 +137,6 @@ class _NovelGenerationProgressPageState
 
   @override
   void dispose() {
-    _scrollController.dispose();
     _logScrollController.dispose();
     super.dispose();
   }
@@ -349,19 +347,18 @@ class _NovelGenerationProgressPageState
           _chapterInfos[i].progress = 0.05; // 视觉上给一点进度
         });
 
-        // 滚动到当前章节
-        if (_scrollController.hasClients) {
-          final itemHeight = 72.0; // 假设列表项高度
-          final offset = min(
-            i * itemHeight,
-            _scrollController.position.maxScrollExtent,
-          );
-          _scrollController.animateTo(
-            offset,
+        // 规划预览会改变卡片高度，布局完成后再定位当前章节。
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _isTerminated) return;
+          final cardContext = _chapterInfos[i].cardKey.currentContext;
+          if (cardContext == null) return;
+          Scrollable.ensureVisible(
+            cardContext,
+            alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
             duration: const Duration(milliseconds: 300),
             curve: Curves.easeInOut,
           );
-        }
+        });
 
         // 调用 Service 生成规划并缓存
         final List<String> plan = await NovelGeneratorService.instance
@@ -1045,7 +1042,6 @@ class _NovelGenerationProgressPageState
                 const Divider(),
                 Expanded(
                   child: ListView(
-                    controller: _scrollController,
                     children: [
                       Padding(
                         padding: const EdgeInsets.only(left: 4.0, bottom: 8.0),
@@ -1127,6 +1123,12 @@ class _NovelGenerationProgressPageState
     return List.generate(_chapterInfos.length, (index) {
       final info = _chapterInfos[index];
       final chapterTitle = storyline[index]['chapter_title'] ?? '未命名章节';
+      final plan =
+          NovelGeneratorService.instance.getChapterPlan(
+            widget.outline['title'],
+            index,
+          ) ??
+          const <String>[];
 
       Widget leading;
       Color statusColor;
@@ -1139,6 +1141,14 @@ class _NovelGenerationProgressPageState
           ).colorScheme.onSurface.withValues(alpha: 0.6);
           leading = Icon(Icons.hourglass_empty, color: statusColor);
           statusText = '等待中';
+          break;
+        case ChapterStatus.planning when plan.isNotEmpty:
+          statusColor = Theme.of(context).colorScheme.tertiary;
+          leading = Icon(
+            Icons.assignment_turned_in_outlined,
+            color: statusColor,
+          );
+          statusText = '规划完成，等待写作';
           break;
         case ChapterStatus.planning:
           statusColor = Theme.of(context).colorScheme.tertiary;
@@ -1213,14 +1223,9 @@ class _NovelGenerationProgressPageState
           return null;
         }
 
-        final bool planExists = NovelGeneratorService.instance.hasChapterPlan(
-          widget.outline['title'],
-          index,
-        );
-
         final actions = <Widget>[];
 
-        if (planExists &&
+        if (plan.isNotEmpty &&
             (info.status == ChapterStatus.pending ||
                 info.status == ChapterStatus.error)) {
           actions.add(
@@ -1250,43 +1255,100 @@ class _NovelGenerationProgressPageState
         return Row(mainAxisSize: MainAxisSize.min, children: actions);
       }
 
-      return Card(
-        margin: const EdgeInsets.symmetric(vertical: 4),
-        child: ListTile(
-          leading: CircleAvatar(
-            backgroundColor: statusColor.withValues(alpha: 0.1),
-            child: leading,
-          ),
-          title: Text(
-            '第 ${index + 1} 章: $chapterTitle',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          subtitle: Text.rich(
-            TextSpan(
-              children: [
+      final chapterLabel = '第 ${index + 1} 章: $chapterTitle';
+      final statusTile = ListTile(
+        leading: CircleAvatar(
+          backgroundColor: statusColor.withValues(alpha: 0.1),
+          child: leading,
+        ),
+        title: Text(chapterLabel, maxLines: 1, overflow: TextOverflow.ellipsis),
+        subtitle: Text.rich(
+          TextSpan(
+            children: [
+              TextSpan(
+                text: statusText,
+                style: TextStyle(
+                  color: statusColor,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              if (info.charCount > 0)
                 TextSpan(
-                  text: statusText,
+                  text: ' - 约 ${info.charCount} 字',
                   style: TextStyle(
-                    color: statusColor,
-                    fontWeight: FontWeight.bold,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
                 ),
-                if (info.charCount > 0)
-                  TextSpan(
-                    text: ' - 约 ${info.charCount} 字',
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-              ],
-            ),
+            ],
           ),
-          trailing: buildTrailingActions(),
-          dense: true,
+        ),
+        trailing: buildTrailingActions(),
+        dense: true,
+      );
+      return Card(
+        key: info.cardKey,
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        child: Column(
+          children: [
+            statusTile,
+            if (info.status != ChapterStatus.pending && plan.isNotEmpty) ...[
+              const Divider(height: 1, indent: 16, endIndent: 16),
+              ListTile(
+                dense: true,
+                title: Text(
+                  '章节规划 · 共 ${plan.length} 段',
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                ),
+                subtitle: Text(
+                  plan.first,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _showChapterPlan(chapterLabel, plan),
+              ),
+            ],
+          ],
         ),
       );
     });
+  }
+
+  void _showChapterPlan(String chapterLabel, List<String> plan) {
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: Text(chapterLabel),
+        content: SizedBox(
+          width: 480,
+          child: SelectionArea(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (var i = 0; i < plan.length; i++) ...[
+                  if (i > 0) const SizedBox(height: 16),
+                  Text(
+                    '第 ${i + 1} 段',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(plan[i]),
+                ],
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildActionButtons() {
