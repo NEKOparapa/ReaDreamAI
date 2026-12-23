@@ -3,6 +3,7 @@
 import 'dart:convert';
 import 'dart:math';
 import '../llm_service/llm_service.dart';
+import '../prompt_builder/novel_state_prompt.dart';
 import '../../base/config_service.dart';
 import '../../models/writing_prompt_preset.dart';
 import '../../base/log/log_service.dart';
@@ -199,7 +200,7 @@ class NovelGeneratorService {
       "chapter_title": "该章节的标题",
       "chapter_summary": "该章节主要事件情节的简述",
       "time_span": "描述本章故事发生的时间跨度，例如：'半天内'、'黄昏到午夜'、'三天时间'",
-      "setting_update": "描述本章引入的新设定、世界观补充或角色的关键变化，例如：'主角学会了新技能[火焰箭]；新角色[商人鲍勃]登场。'"
+      "setting_update": "$chapterStateChangeDescription"
     }
   ]
 }
@@ -248,7 +249,7 @@ class NovelGeneratorService {
       "chapter_title": "早晨，镜子，与共犯",
       "chapter_summary": "高中生俊秀一觉醒来发现自己变成了女孩子，硬着头皮去上学后，他的异常行为立刻被青梅竹马真理香注意到。在真理香的追问下，俊秀坦白了真相。她的第一反应是震惊和难以置信，甚至怀疑俊秀是不是在开玩笑。在确认事实后，她虽然嘴上说着‘交给我吧’，但实际上也毫无头绪，两人在如何应对‘第一天’这个问题上展开了毫无章法的混乱讨论。",
       "time_span": "一个上午",
-      "setting_update": "引入核心设定“变成女孩子的病”；确立了俊秀和真理香共同面对荒诞现实的‘共犯’关系。"
+      "setting_update": "俊秀一夜之间变成了女孩。真理香得知了他的秘密，两人开始共同保密。"
     }
   ]
 }
@@ -340,7 +341,7 @@ class NovelGeneratorService {
     "chapter_title": "更新后的章节标题",
     "chapter_summary": "更新后的章节主要事件情节简述",
     "time_span": "更新后的时间跨度",
-    "setting_update": "更新后的设定更新"
+    "setting_update": "$chapterStateChangeDescription"
   },...
 ]
 ```
@@ -375,7 +376,7 @@ class NovelGeneratorService {
     "chapter_title": "混乱的午休追逐战",
     "chapter_summary": "俊秀和真理香试图在午休时间像往常一样去小卖部。然而，俊秀因不习惯女性身体的步幅和平衡感而差点摔倒，又因被其他男生的目光注视而感到极度不适。真理香试图为他解围，却不小心打翻了别人的便当，引发了更大的混乱。最终两人在众目睽睽之下仓皇逃离，午饭问题没解决，反而加深了彼此的狼狈和‘共犯’意识。",
     "time_span": "午休时间，约20分钟",
-    "setting_update": "通过一个失败的日常事件，具体展现了俊秀身体上的不适应和两人笨拙的互动，强调了关系的混乱而非单方面的支持。"
+    "setting_update": "两人仍没吃上午饭。俊秀和真理香在共同出糗后更加信任彼此。"
   }
 ]
 ```
@@ -593,6 +594,7 @@ $chapterIdsToRegenerate
 3. 情节明确：为每个情节片段提供清晰的写作指引，明确每个情节中涉及的角色及其行为或情感变化。
 4. 适当扩展：如果章节简述内容较少，适当添加情节或中间细节，以确保每个写作步骤都有足够的内容可供展开。
 5. 不要总结: 不要在段落结尾进行总结或预示下一段内容，保持故事的连贯性和悬念感。
+6. $chapterStateGuidance
 
 ### 输出格式
 请严格按照 JSON 对象的格式返回你的输出，并以数字序号作为 key。
@@ -650,6 +652,7 @@ $backgroundSetting
 ### 主要角色:
 ${jsonEncode(mainCharacters)}
 
+${buildPreviousStateChanges(storyline, chapterIndex)}
 ### 当前及后续故事线:
 ${jsonEncode(storylineContext)}
 
@@ -808,6 +811,7 @@ $previousPlansText
 ### 任务要求
 1. 全力续写: 目标输出字数在2000字以上，短小精悍的回答在这里是不被接受的。
 2. 无缝衔接: 确保与前文内容自然流畅地衔接，保持文笔文风和故事节奏的一致性。
+3. $chapterStateGuidance
 
 ### 输出格式
 请严格按照以下格式返回你的输出:
@@ -883,6 +887,7 @@ $backgroundSetting
 ### 主要角色
 ${jsonEncode(mainCharacters)}
 
+${buildPreviousStateChanges(storyline, chapterIndex)}
 ### 当前及后续故事线
 ${jsonEncode(storylineContext)}
 

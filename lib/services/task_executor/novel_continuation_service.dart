@@ -7,6 +7,7 @@ import '../../base/api_model.dart';
 import '../../models/book.dart';
 import '../cache_manager/cache_manager.dart';
 import '../llm_service/llm_service.dart';
+import '../prompt_builder/novel_state_prompt.dart';
 import '../../base/config_service.dart';
 import '../../models/writing_prompt_preset.dart';
 import '../../base/log/log_service.dart';
@@ -281,7 +282,7 @@ class NovelContinuationService {
       WritingPromptStage.novelContent,
     );
     final systemPrompt = promptPreset.prependSystem("""### 任务描述
-你的任务是根据章节正文，提炼出以下三个要素的简要描述。
+你的任务是根据章节正文，提炼出以下三个要素的简要描述。只记录正文中已经发生或明确揭示的变化，不要推测后续发展。
 
 ### 创造原则
 忠诚准确地辅助创作，不应随意删减或篡改，不应回避或淡化，以保持艺术表达的完整性。
@@ -291,21 +292,21 @@ class NovelContinuationService {
 {
   "chapter_summary": "本章主要情节的详细概述，包括关键事件、角色行为和情节转折点。",
   "time_span": "本章故事发生的时间跨度",
-  "setting_update": "本章引入的新设定、世界观补充或角色的关键变化，若无则填空字符串"
+  "setting_update": "$chapterStateChangeDescription"
 }
 ```""");
     const fakeUserPrompt = """请分析以下章节内容并提炼总结：
 ---
-主角在山洞里发现了一把生锈的剑，剑柄上刻着奇怪的符文。他试图拔起剑，结果引发了地震，山洞开始坍塌。他不得不带着剑在落石中狂奔逃命......
+主角在山洞里发现了一把生锈的剑，剑柄上刻着奇怪的符文。他拔起剑，地面随即震动，山洞开始坍塌。半小时后，他带着剑逃出山洞，身后的洞口已被落石封死。
 ---
 请进行章节总结。
 """;
 
     const fakeAssistantResponse = """```json
 {
-  "chapter_summary": "主角在探索山洞时发现了一把刻有符文的古剑，拔剑尝试意外触发了地震机关，山洞开始坍塌。主角在危急关头带着古剑成功逃离......",
+  "chapter_summary": "主角在山洞中拔出刻有符文的古剑，山洞随即坍塌。他在洞口封死前带剑逃出。",
   "time_span": "约半小时",
-  "setting_update": "引入新物品[符文古剑]；揭示山洞内设有某种防御机关。"
+  "setting_update": "符文古剑归主角持有。洞口被落石封死，无法原路返回。"
 }
 ```""";
 
@@ -379,7 +380,7 @@ $chapterContent
 2. 逻辑修正：修正明显的逻辑错误或前后矛盾。
 3. 关键信息提取：
     - `time_span`：若原文时间模糊，根据上下文推断并规范化（如“早晨”->“复苏节清晨”）。
-    - `setting_update`：敏锐捕捉文中首次出现或发生变化的设定（魔法规则、势力关系、角色新能力等），若无则留空。
+    - `setting_update`：保留已有的有效信息，只整理截至该章已发生或已揭示的状态变化，禁止将后续信息提前。
 4. 禁止事项：严禁修改 `chapter_id` 和 `chapter_title`。
 
 ### 输出格式
@@ -390,7 +391,7 @@ $chapterContent
     "chapter_title": "章节标题",
     "chapter_summary": "本章主要情节的简要概述",
     "time_span": "本章故事发生的时间跨度",
-    "setting_update": "本章引入的新设定、世界观补充或角色的关键变化，若无则填空字符串"
+    "setting_update": "$chapterStateChangeDescription"
   },
   ......
 ]
@@ -425,16 +426,16 @@ $chapterContent
   {
     "chapter_id": 1,
     "chapter_title": "死人坑",
-    "chapter_summary": "主角在极寒的乱葬岗中苏醒，甚至推开了压在身上的尸体。他惊异地发现自己并未死亡，但胸口浮现出一枚散发幽光的神秘符文，身体机能似乎发生了异变。",
-    "time_span": "凛冬纪元，寒霜季某日清晨",
-    "setting_update": "主角状态：复活且胸口出现发光符文，具体能力未知。"
+    "chapter_summary": "主角在寒冷的尸堆中苏醒，发现自己还活着，胸口多了一枚发光的符文。",
+    "time_span": "约在清晨",
+    "setting_update": "主角恢复意识，发现胸口出现了发光符文，尚不知其含义。"
   },
   {
     "chapter_id": 2,
     "chapter_title": "守夜人的剑",
-    "chapter_summary": "饥寒交迫的主角试图袭击一名路过的守夜人骑士以获取食物，却因实力差距被轻易制服。冲突中，主角发现胸口符文接触骑士的银剑时产生剧烈灼痛。骑士揭示了符文的含义——这是‘被诅咒者’的烙印。",
-    "time_span": "同日深夜",
-    "setting_update": "世界观设定：‘被诅咒者’身负发光符文，且会被银制武器克制（造成剧痛）。"
+    "chapter_summary": "饥饿的主角试图抢夺守夜人骑士的食物，被骑士击败。骑士向他解释了符文的含义。",
+    "time_span": "同日晚上",
+    "setting_update": "主角从骑士口中得知，发光符文是‘被诅咒者’的标志，接触银制武器会引发剧痛。"
   }
 ]
 ```''';
@@ -663,7 +664,7 @@ ${jsonEncode(existingStoryline)}
 
 ### 创作要求
 1. 理解整体：仔细理解故事的背景设定、主要角色、小说故事线等等信息。紧扣续写要求：确保新章节的内容完全符合用户的续写要求，并与现有章节内容自然衔接，保持故事连贯性。
-2. 编写新章：紧扣用户的续写要求，并与现有章节内容自然衔接，保持故事连贯性。为新章节创建新的章节标题和章节简述、时间跨度、设定更新。
+2. 编写新章：为新章节拟定标题、章节简述、时间跨度和状态变化。$chapterStateGuidance
 3. 拆解情节：将章节简述中的主要事件拆解成多个具体的情节片段，确保每个情节片段之间有自然的过渡和逻辑联系。
 4. 情节明确：为每个情节片段提供清晰的写作指引，明确每个情节中涉及的角色及其行为或情感变化。
 5. 适当扩展：如果章节简述内容较少，适当添加情节或中间细节，以确保每个写作步骤都有足够的内容可供展开。
@@ -676,7 +677,7 @@ ${jsonEncode(existingStoryline)}
     "chapter_title": "新章节标题",
     "chapter_summary": "本章主要情节简述",
     "time_span": "本章时间跨度",
-    "setting_update": "本章新设定或状态更新"
+    "setting_update": "$chapterStateChangeDescription"
   },
   "writing_plan": [
     "第1段写作指引：描绘...",
@@ -693,7 +694,7 @@ ${jsonEncode(existingStoryline)}
 《一觉醒来变成女孩子的病》
 
 ### 现有章节总结
-[{"chapter_id": 1, "chapter_title": "早晨与镜子", "chapter_summary": "俊秀发现自己变身，和青梅竹马真理香结成同盟。"}]
+[{"chapter_id": 1, "chapter_title": "早晨与镜子", "chapter_summary": "俊秀发现自己变身，和青梅竹马真理香结成同盟。", "setting_update": "真理香得知了俊秀的秘密，答应替他保密。"}]
 
 ### 续写要求
 第二章描述他们去上学，遇到各种尴尬。
@@ -859,6 +860,7 @@ $segmentCount 段
 ### 任务要求
 1. 全力续写: 目标输出字数在2000字以上，短小精悍的回答在这里是不被接受的。
 2. 无缝衔接: 确保与前文内容自然流畅地衔接，保持文笔文风和故事节奏的一致性。
+3. $chapterStateGuidance
 
 ### 输出格式
 请严格按照以下格式返回你的输出:
@@ -931,12 +933,14 @@ $backgroundSetting
 ### 主要角色
 ${jsonEncode(mainCharacters)}
 
+${buildPreviousStateChanges(storyline, chapterIndex)}
 ### 章节完整蓝图 (Context)
 $fullPlanWithContext
 
 ### 当前章节信息
 章节：第 ${chapterIndex + 1} 章 ${currentChapter['chapter_title']}
 概要：${currentChapter['chapter_summary']}
+本章预计的状态变化：${currentChapter['setting_update'] ?? ''}
 
 ### 文风设定
 $writingStyle

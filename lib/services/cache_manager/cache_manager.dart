@@ -337,7 +337,11 @@ class CacheManager {
         // 用更新后的行列表创建新的章节对象
         newChapters.add(ChapterStructure(
           id: chapter.id, title: chapter.title, sourceFile: chapter.sourceFile,
-          chapterSummary: chapter.chapterSummary, lines: newLinesForChapter,
+          chapterSummary: chapter.chapterSummary,
+          // 续写时会为缺少时间跨度的章节重提总结，仅标记本次编辑的章节。
+          timeSpan: chapter.id == chapterId ? null : chapter.timeSpan,
+          settingUpdate: chapter.settingUpdate,
+          lines: newLinesForChapter,
         ));
       }
 

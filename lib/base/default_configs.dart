@@ -296,7 +296,7 @@ const Map<String, dynamic> appDefaultConfigs = {
       "chapter_summary":
           "在蒸汽弥漫的城市“钢之心”的下层区，莉娜发现了一个无法用现有科技解释的古代遗物。这个发现让她原本平静的生活卷入了巨大的阴谋之中。",
       "time_span": "一个下午",
-      "setting_update": "主角莉娜登场；引入关键物品[古代遗物]；故事地点[钢之心]下层区。",
+      "setting_update": "莉娜得到一件古代遗物，发现现有科技无法解释它的来历。",
     },
     {
       "chapter_id": 2,
@@ -304,7 +304,7 @@ const Map<String, dynamic> appDefaultConfigs = {
       "chapter_summary":
           "为了解读遗物，莉娜决定前往传说中的浮空山脉寻找答案。在旅途中，她遭遇了机械刺客的追杀，并得到了一位神秘矮人铁匠的帮助。",
       "time_span": "三天",
-      "setting_update": "新角色[神秘矮人铁匠]登场；新地点[浮空山脉]；引入敌对势力[机械刺客]。",
+      "setting_update": "莉娜离开钢之心，前往浮空山脉。机械刺客开始追杀她，矮人铁匠成了她的帮手。",
     },
   ],
 

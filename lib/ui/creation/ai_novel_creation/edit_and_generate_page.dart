@@ -1011,15 +1011,17 @@ class EditAndGeneratePageState extends State<EditAndGeneratePage> {
                               initialValue: chapter['setting_update'] ?? '',
                               style: theme.textTheme.bodyMedium,
                               decoration: InputDecoration(
-                                labelText: '设定更新',
-                                hintText: '例如: 新角色[某某]登场...',
+                                labelText: '状态变化',
+                                hintText: '例如：两人从盟友变为对手，钥匙转交给了店长。',
+                                hintMaxLines: 2,
                                 border: const OutlineInputBorder(),
                                 filled: true,
                                 fillColor: theme.colorScheme.surfaceContainerHighest
                                     .withValues(alpha: 0.3),
                                 isDense: true,
                               ),
-                              maxLines: 2,
+                              minLines: 2,
+                              maxLines: 5,
                               onChanged: (val) {
                                 setState(() {
                                   _outline['storyline'][idx]['setting_update'] =
