@@ -68,7 +68,7 @@ class _AiGenerateOutlinePageState extends State<AiGenerateOutlinePage> {
         chapterCount: chapterCount,
         wordsPerChapter: wordsPerChapter,
         backgroundSetting: selectedBackground,
-        writingStyle: null, // 传 null，避免给AI任何文风参考
+        writingStyle: selectedStyle,
         mainCharacters: selectedCharacters,
       );
       LogService.instance.success('AI 小说大纲生成成功。');

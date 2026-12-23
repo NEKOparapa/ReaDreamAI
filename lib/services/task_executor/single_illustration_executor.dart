@@ -1,6 +1,7 @@
 // lib/services/task_executor/single_illustration_executor.dart
 
 import 'dart:convert';
+import 'dart:math';
 import 'package:tiktoken/tiktoken.dart';
 
 import '../../models/book.dart';
@@ -11,6 +12,7 @@ import '../../services/video_service/video_service.dart';
 import '../../base/default_configs.dart';
 import '../prompt_builder/draw_prompt_builder.dart';
 import '../prompt_builder/llm_prompt_builder.dart';
+import '../prompt_builder/novel_state_prompt.dart';
 import '../../base/log/log_service.dart'; // 导入日志服务
 
 /// 单个插图生成任务的执行器
@@ -432,7 +434,10 @@ class TextModificationExecutor {
   final LogService _logger = LogService.instance;
 
   // 改进后的 <textarea> 文本提取方法
-  String _extractTextareaContent(String llmResponse) {
+  String _extractTextareaContent(
+    String llmResponse, {
+    int minFallbackLength = 100,
+  }) {
     // 优先匹配 <textarea> 标签
     final match = RegExp(r'<textarea>([\s\S]*?)</textarea>', multiLine: true).firstMatch(llmResponse);
 
@@ -445,18 +450,18 @@ class TextModificationExecutor {
     _logger.warn('LLM 未按预期的 <textarea> 格式返回，启用备用检查逻辑。');
     
     final trimmedResponse = llmResponse.trim();
-    final isLongEnough = trimmedResponse.length > 500;
+    final isLongEnough = trimmedResponse.length > minFallbackLength;
     final containsTag = trimmedResponse.contains(RegExp(r'</?textarea>'));
 
-    // 必须同时满足长度超过500且包含标签残留
+    // 必须同时满足长度超过阈值且包含标签残留
     if (isLongEnough && containsTag) {
-      _logger.warn('响应内容超过500字符且包含<textarea>标签残留，将视为有效内容并进行清理。');
+      _logger.warn('响应内容超过$minFallbackLength字符且包含<textarea>标签残留，将视为有效内容并进行清理。');
       // 剔除任何可能存在的 <textarea> 或 </textarea> 标签并返回
       return llmResponse.replaceAll(RegExp(r'</?textarea>', multiLine: true), '').trim();
     } else {
       // 任何一个条件不满足，都视为错误响应
       _logger.error(
-        'LLM响应不符合格式。检查失败: [内容长度 > 500: $isLongEnough, 包含标签残留: $containsTag]。响应原文: $llmResponse',
+        'LLM响应不符合格式。检查失败: [内容长度 > $minFallbackLength: $isLongEnough, 包含标签残留: $containsTag]。响应原文: $llmResponse',
       );
       throw Exception('LLM响应不符合预期格式或内容过短。');
     }
@@ -484,12 +489,17 @@ class TextModificationExecutor {
   Future<({String newTitle, String newContent})> rewriteChapter({
     required String originalContent,
     required String userRequirement,
+    Book? book,
+    int? chapterIndex,
   }) async {
     final activeApi = _configService.getActiveLanguageApi();
 
-    // 1. 计算段落数
-    final int paragraphCount = (originalContent.length / 1500).ceil();
-    _logger.info('[章节重写] 原始字数: ${originalContent.length}, 计划生成 $paragraphCount 个段落。');
+    // 1. 计算目标篇幅与段落数（统一使用全流程分段基准）
+    final int targetTotalWords = max(500, originalContent.trim().length);
+    final int paragraphCount = calculateChapterSegmentCount(targetTotalWords);
+    _logger.info(
+      '[章节重写] 原始字数: ${originalContent.length}, 目标篇幅: $targetTotalWords, 计划生成 $paragraphCount 个段落。',
+    );
 
     // 2. 获取写作规划 (带重试机制)
     _logger.info('[章节重写] 正在向AI请求写作规划...');
@@ -503,6 +513,8 @@ class TextModificationExecutor {
           originalContent: originalContent,
           userRequirement: userRequirement,
           paragraphCount: paragraphCount,
+          book: book,
+          chapterIndex: chapterIndex,
         );
         final planResponse = await _llmService.requestCompletion(
             systemPrompt: planSys, messages: planMsg, apiConfig: activeApi);
@@ -511,6 +523,11 @@ class TextModificationExecutor {
         final match = RegExp(r'```json\s*([\s\S]+?)\s*```').firstMatch(planResponse);
         if (match != null) {
           jsonString = match.group(1)!;
+        } else {
+          final braceMatch = RegExp(r'\{[\s\S]*\}').firstMatch(planResponse);
+          if (braceMatch != null) {
+            jsonString = braceMatch.group(0)!;
+          }
         }
         final decoded = jsonDecode(jsonString);
         newTitle = decoded['new_title'] as String;
@@ -537,6 +554,10 @@ class TextModificationExecutor {
     // 3. 线性续写 (带重试机制)
     final rewrittenContent = StringBuffer();
     const maxContentRetries = 3; // 总共尝试3次 (1次初始 + 2次重试)
+    final targetWordsPerSegment = calculateSegmentTargetWords(
+      targetTotalWords,
+      writingPlan.length,
+    );
 
     for (int i = 0; i < writingPlan.length; i++) {
       _logger.info('[章节重写] 正在续写第 ${i + 1}/${writingPlan.length} 段...');
@@ -548,12 +569,18 @@ class TextModificationExecutor {
             previouslyWrittenText: rewrittenContent.toString(),
             fullWritingPlan: writingPlan, // 传入完整大纲
             currentPlanIndex: i,         // 传入当前索引
+            targetWords: targetWordsPerSegment,
+            book: book,
+            chapterIndex: chapterIndex,
           );
           final paragraphResponse = await _llmService.requestCompletion(
               systemPrompt: contSys, messages: contMsg, apiConfig: activeApi);
 
-          // 使用新的提取方法
-          final String content = _extractTextareaContent(paragraphResponse);
+          // 使用动态阈值提取方法
+          final String content = _extractTextareaContent(
+            paragraphResponse,
+            minFallbackLength: min(500, max(80, targetWordsPerSegment ~/ 2)),
+          );
 
           if (content.isEmpty) {
             // 这个异常现在主要由 _extractTextareaContent 内部抛出

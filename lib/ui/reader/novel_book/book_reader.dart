@@ -842,6 +842,8 @@ class _BookReaderPageState extends State<BookReaderPage> {
       final result = await _textModificationExecutor.rewriteChapter(
         originalContent: originalContent,
         userRequirement: requirement,
+        book: _currentBook,
+        chapterIndex: _currentChapterIndex,
       );
 
       final updatedBook = await CacheManager().updateChapterContent(

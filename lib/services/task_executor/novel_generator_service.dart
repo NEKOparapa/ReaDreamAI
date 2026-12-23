@@ -125,7 +125,10 @@ class NovelGeneratorService {
   }
 
   // 独立的 <textarea> 文本提取方法
-  String _extractTextareaContent(String llmResponse) {
+  String _extractTextareaContent(
+    String llmResponse, {
+    int minFallbackLength = 100,
+  }) {
     final match = RegExp(
       r'<textarea>([\s\S]*?)</textarea>',
       multiLine: true,
@@ -135,17 +138,19 @@ class NovelGeneratorService {
     }
     LogService.instance.warn('LLM 未按预期的 <textarea> 格式返回，启用备用检查逻辑。');
     final trimmedResponse = llmResponse.trim();
-    final isLongEnough = trimmedResponse.length > 500;
+    final isLongEnough = trimmedResponse.length > minFallbackLength;
     final containsTag = trimmedResponse.contains(RegExp(r'</?textarea>'));
 
     if (isLongEnough && containsTag) {
-      LogService.instance.warn('响应内容超过500字符且包含<textarea>标签残留，将视为有效内容并进行清理。');
+      LogService.instance.warn(
+        '响应内容超过$minFallbackLength字符且包含<textarea>标签残留，将视为有效内容并进行清理。',
+      );
       return llmResponse
           .replaceAll(RegExp(r'</?textarea>', multiLine: true), '')
           .trim();
     } else {
       LogService.instance.error(
-        'LLM响应不符合格式。检查失败: [内容长度 > 500: $isLongEnough, 包含标签残留: $containsTag]。响应原文: $llmResponse',
+        'LLM响应不符合格式。检查失败: [内容长度 > $minFallbackLength: $isLongEnough, 包含标签残留: $containsTag]。响应原文: $llmResponse',
       );
       throw Exception('LLM响应不符合预期格式或内容过短。');
     }
@@ -273,7 +278,7 @@ class NovelGeneratorService {
 
 章节数：$chapterCount
 每章字数：约$wordsPerChapter字
-请基于以上所有信息，生成一个完整的小说大纲。如果背景设定或主要角色已提供，请不要修改它们，并使用它们。
+请基于以上所有信息，生成一个完整的小说大纲。如果背景设定、文风或主要角色已提供，请不要修改它们，并在构思大纲结构与章节节奏时严格遵循它们。
 """;
 
     try {
@@ -461,6 +466,7 @@ $chapterIdsToRegenerate
     required int wordsPerChapter,
     Function(String message, double progress)? onProgress,
     void Function(String content)? onContent,
+    void Function(int completedSegments)? onSegmentCompleted,
     bool Function()? isTerminated,
     String? initialContent,
     int? startSegmentIndex,
@@ -471,7 +477,7 @@ $chapterIdsToRegenerate
 
     LogService.instance.info('[小说生成服务] 开始处理第 ${chapterIndex + 1} 章内容...');
 
-    final segmentCount = max(1, (wordsPerChapter / 2500).ceil());
+    final segmentCount = calculateChapterSegmentCount(wordsPerChapter);
     final chapterKey = '$title-$chapterIndex';
     late final List<String> segmentPlan;
 
@@ -511,9 +517,15 @@ $chapterIdsToRegenerate
 
     final chapterContentBuilder = StringBuffer(initialContent ?? '');
     final startIndex = startSegmentIndex ?? 0;
+    final targetWordsPerSegment = calculateSegmentTargetWords(
+      wordsPerChapter,
+      segmentPlan.length,
+    );
+    int currentSegmentIndex = startIndex;
 
     try {
       for (int i = startIndex; i < segmentPlan.length; i++) {
+        currentSegmentIndex = i;
         if (checkTerminated()) return '';
 
         final currentProgressMessage =
@@ -533,6 +545,7 @@ $chapterIdsToRegenerate
           chapterIndex: chapterIndex,
           segmentPlan: segmentPlan,
           segmentIndex: i,
+          targetWords: targetWordsPerSegment,
           previouslyGeneratedContent: chapterContentBuilder.toString(),
           isTerminated: checkTerminated,
         );
@@ -546,18 +559,24 @@ $chapterIdsToRegenerate
         if (i < segmentPlan.length - 1) {
           chapterContentBuilder.write('\n\n');
         }
-        // 同步已完成的段落，供终止任务时保存尚未写完的章节。
+        // 同步已完成的段落与段数，供终止任务或断点续写时准确定位。
         onContent?.call(chapterContentBuilder.toString().trim());
+        onSegmentCompleted?.call(i + 1);
+        onProgress?.call(
+          '已完成 ${i + 1}/${segmentPlan.length} 段',
+          (i + 1) / segmentPlan.length,
+        );
       }
     } catch (e, s) {
       LogService.instance.error(
-        '第 ${chapterIndex + 1} 章生成时在第 ${startIndex + 1} 段中断',
+        '第 ${chapterIndex + 1} 章生成时在第 ${currentSegmentIndex + 1} 段中断',
         e,
         s,
       );
       throw {
         'error': e,
         'partialContent': chapterContentBuilder.toString().trim(),
+        'completedSegments': currentSegmentIndex,
       };
     }
 
@@ -765,7 +784,7 @@ $previousPlansText
     }
 
     // 2. 如果没有，调用内部私有方法生成
-    final segmentCount = max(1, (wordsPerChapter / 2500).ceil());
+    final segmentCount = calculateChapterSegmentCount(wordsPerChapter);
 
     LogService.instance.info('正在串行规划第 ${chapterIndex + 1} 章...');
 
@@ -786,7 +805,7 @@ $previousPlansText
     return plan;
   }
 
-  // 生成章节段落方法 (保持不变)
+  // 生成章节段落方法
   Future<String> _generateChapterSegment({
     required String title,
     required String backgroundSetting,
@@ -796,6 +815,7 @@ $previousPlansText
     required int chapterIndex,
     required List<String> segmentPlan,
     required int segmentIndex,
+    required int targetWords,
     required String previouslyGeneratedContent,
     required bool Function() isTerminated,
   }) async {
@@ -809,7 +829,7 @@ $previousPlansText
 忠诚准确地辅助创作，不应随意删减或篡改，不应回避或淡化，以保持艺术表达的完整性。
 
 ### 任务要求
-1. 全力续写: 目标输出字数在2000字以上，短小精悍的回答在这里是不被接受的。
+1. ${buildSegmentWordCountGuidance(targetWords)}
 2. 无缝衔接: 确保与前文内容自然流畅地衔接，保持文笔文风和故事节奏的一致性。
 3. $chapterStateGuidance
 
@@ -904,6 +924,7 @@ $writingStyle
 
 ### 当前写作指引
 $currentSegmentDescription
+（本段目标字数：约 $targetWords 字）
 
 现在，请你基于以上所有信息，严格遵循 [当前写作指引]，继续写作。
 """;
@@ -940,7 +961,10 @@ $currentSegmentDescription
           messages: messages,
           apiConfig: api,
         );
-        final String content = _extractTextareaContent(llmResponse);
+        final String content = _extractTextareaContent(
+          llmResponse,
+          minFallbackLength: min(500, max(80, targetWords ~/ 2)),
+        );
 
         if (content.isNotEmpty) {
           return content;

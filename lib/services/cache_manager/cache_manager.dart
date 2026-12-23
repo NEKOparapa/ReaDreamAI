@@ -347,9 +347,17 @@ class CacheManager {
 
       // 用更新后的章节列表创建新的书籍对象
       final updatedBook = Book(
-        id: book.id, title: book.title, fileType: book.fileType, originalPath: book.originalPath,
-        cachedPath: book.cachedPath, coverImagePath: book.coverImagePath, backgroundSetting: book.backgroundSetting,
-        writingStyle: book.writingStyle, characters: book.characters, chapters: newChapters,
+        id: book.id,
+        title: book.title,
+        fileType: book.fileType,
+        originalPath: book.originalPath,
+        cachedPath: book.cachedPath,
+        coverImagePath: book.coverImagePath,
+        introduction: book.introduction,
+        backgroundSetting: book.backgroundSetting,
+        writingStyle: book.writingStyle,
+        characters: book.characters,
+        chapters: newChapters,
       );
 
       // 保存更新后的书籍到缓存并返回
@@ -420,23 +428,32 @@ class CacheManager {
           }).toList();
         }
         
-        // 使用更新后的信息创建新的章节对象
+        // 使用更新后的信息创建新的章节对象；整章重写后清空旧摘要与状态变化，供后续续写自动重提
+        final isRewrittenChapter = oldChapter.id == chapterId;
         newChapters.add(ChapterStructure(
           id: oldChapter.id,
           title: updatedTitle,
           sourceFile: oldChapter.sourceFile,
-          chapterSummary: oldChapter.chapterSummary,
-          timeSpan: oldChapter.timeSpan,
-          settingUpdate: oldChapter.settingUpdate,
+          chapterSummary: isRewrittenChapter ? null : oldChapter.chapterSummary,
+          timeSpan: isRewrittenChapter ? null : oldChapter.timeSpan,
+          settingUpdate: isRewrittenChapter ? null : oldChapter.settingUpdate,
           lines: newLinesForChapter,
         ));
       }
 
       // 用更新后的章节列表创建新的书籍对象
       final updatedBook = Book(
-        id: book.id, title: book.title, fileType: book.fileType, originalPath: book.originalPath,
-        cachedPath: book.cachedPath, coverImagePath: book.coverImagePath, backgroundSetting: book.backgroundSetting,
-        writingStyle: book.writingStyle, characters: book.characters, chapters: newChapters,
+        id: book.id,
+        title: book.title,
+        fileType: book.fileType,
+        originalPath: book.originalPath,
+        cachedPath: book.cachedPath,
+        coverImagePath: book.coverImagePath,
+        introduction: book.introduction,
+        backgroundSetting: book.backgroundSetting,
+        writingStyle: book.writingStyle,
+        characters: book.characters,
+        chapters: newChapters,
       );
 
       // 保存更新后的书籍到缓存并返回

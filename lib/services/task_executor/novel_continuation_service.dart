@@ -98,7 +98,10 @@ class NovelContinuationService {
   }
 
   /// 提取 <textarea> 包裹的内容
-  String _extractTextareaContent(String llmResponse) {
+  String _extractTextareaContent(
+    String llmResponse, {
+    int minFallbackLength = 100,
+  }) {
     final match = RegExp(
       r'<textarea>([\s\S]*?)</textarea>',
       multiLine: true,
@@ -108,7 +111,7 @@ class NovelContinuationService {
     }
     // 备用：如果没标签但内容够长，且不像 JSON
     final trimmed = llmResponse.trim();
-    if (trimmed.length > 200 && !trimmed.startsWith('{')) {
+    if (trimmed.length > minFallbackLength && !trimmed.startsWith('{')) {
       return trimmed.replaceAll(RegExp(r'</?textarea>'), '').trim();
     }
     return '';
@@ -153,7 +156,7 @@ class NovelContinuationService {
     onPhaseProgress?.call(2, 1.0);
     LogService.instance.info('[续写] Phase 2 完成：大纲与写作步骤已生成');
 
-    // Phase 3: 并行生成内容
+    // Phase 3: 串行生成内容（确保同章各段上下文自然衔接）
     onPhaseProgress?.call(3, 0.0);
     final newChapterEntry = phase2Result.storyline.last;
     final newChapterTitle =
@@ -168,6 +171,7 @@ class NovelContinuationService {
       storyline: phase2Result.storyline,
       writingPlan: phase2Result.writingPlan,
       writingStyle: phase2Result.writingStyleSummary,
+      wordsPerChapter: params.wordsPerChapter,
       onProgress: onGenerateProgress ?? (_, __) {},
       isTerminated: isTerminated,
     );
@@ -440,14 +444,14 @@ $chapterContent
 ]
 ```''';
 
-    final userPrompt = promptPreset.prependAssistant('''### 小说标题
+    final userPrompt = '''### 小说标题
 ${book.title}
 
 ### 各章节总结
 ${jsonEncode(existingStoryline)}
 
 请输出完整 JSON 数组。
-''');
+''';
 
     final messages = [
       {'role': 'user', 'content': fakeUserPrompt},
@@ -533,7 +537,7 @@ ${jsonEncode(existingStoryline)}
 
     // 2. 生成新章节大纲及详细写作步骤
     onStatus('正在规划写作步骤...');
-    final segmentCount = max(1, (wordsPerChapter / 1500).ceil());
+    final segmentCount = calculateChapterSegmentCount(wordsPerChapter);
 
     final planResult = await _phase2GenerateWritingPlanAndSteps(
       book: book,
@@ -718,12 +722,40 @@ ${jsonEncode(existingStoryline)}
 }
 ```""";
 
+    final mainCharacters =
+        book.characters?.map((c) => c.toJson()).toList() ?? [];
+    final previousEnding = book.chapters.isNotEmpty
+        ? extractChapterTailExcerpt(
+            book.chapters.last.lines.map((l) => l.text),
+            maxChars: 1000,
+          )
+        : '';
+    final previousStates = buildPreviousStateChanges(
+      existingStoryline,
+      existingStoryline.length,
+    );
+
+    final contextExtras = StringBuffer();
+    if (book.backgroundSetting != null &&
+        book.backgroundSetting!.trim().isNotEmpty) {
+      contextExtras.writeln('### 背景设定\n${book.backgroundSetting!.trim()}\n');
+    }
+    if (mainCharacters.isNotEmpty) {
+      contextExtras.writeln('### 主要角色\n${jsonEncode(mainCharacters)}\n');
+    }
+    if (previousStates.isNotEmpty) {
+      contextExtras.writeln(previousStates);
+    }
+    if (previousEnding.isNotEmpty) {
+      contextExtras.writeln('### 上一章末尾正文片段（用于无缝承接）\n$previousEnding\n');
+    }
+
     final userPrompt =
         '''请给小说生成新章节规划：
 ### 小说标题
 ${book.title}
 
-### 故事线
+${contextExtras.toString()}### 故事线
 ${jsonEncode(existingStoryline)}
 
 ### 续写要求
@@ -774,68 +806,78 @@ $segmentCount 段
   }
 
   // ===========================================================================
-  // Phase 3: 并行生成新章节正文
+  // Phase 3: 串行生成新章节正文（保证同章各段落与上一章末尾无缝衔接）
   // ===========================================================================
   Future<String> _phase3GenerateContent(
     Book book, {
     required List<Map<String, dynamic>> storyline,
     required List<String> writingPlan,
     required String writingStyle,
+    required int wordsPerChapter,
     required void Function(String, double) onProgress,
     required bool Function() isTerminated,
   }) async {
     final checkTerminated = isTerminated;
+    if (writingPlan.isEmpty) return '';
+
     final mainCharacters =
         book.characters?.map((c) => c.toJson()).toList() ?? [];
     final chapterIndex = storyline.length - 1;
-
     final apiConfig = _configService.getActiveLanguageApi();
-    final concurrency = apiConfig.concurrencyLimit ?? 1;
-    final pool = Pool(concurrency);
+    final targetWordsPerSegment = calculateSegmentTargetWords(
+      wordsPerChapter,
+      writingPlan.length,
+    );
+    final previousChapterEnding = book.chapters.isNotEmpty
+        ? extractChapterTailExcerpt(
+            book.chapters.last.lines.map((l) => l.text),
+            maxChars: 1000,
+          )
+        : '';
 
     onProgress('准备生成 ${writingPlan.length} 个段落...', 0.0);
-    final results = List<String?>.filled(writingPlan.length, null);
-    int completedCount = 0;
+    final chapterContentBuilder = StringBuffer();
 
-    final futures = List.generate(writingPlan.length, (index) {
-      return pool.withResource(() async {
-        if (checkTerminated()) return;
-        final progress = completedCount / writingPlan.length;
-        onProgress('正在生成段落 ${index + 1}/${writingPlan.length}...', progress);
+    for (int index = 0; index < writingPlan.length; index++) {
+      if (checkTerminated()) return '';
+      onProgress(
+        '正在生成段落 ${index + 1}/${writingPlan.length}...',
+        index / writingPlan.length,
+      );
 
-        try {
-          final segmentContent = await _generateChapterSegmentParallel(
-            title: book.title,
-            backgroundSetting: book.backgroundSetting ?? '',
-            writingStyle: writingStyle,
-            mainCharacters: mainCharacters,
-            storyline: storyline,
-            chapterIndex: chapterIndex,
-            writingPlan: writingPlan,
-            segmentIndex: index,
-            isTerminated: checkTerminated,
-            apiConfig: apiConfig,
-          );
-          results[index] = segmentContent;
-        } catch (e, s) {
-          LogService.instance.error('段落 ${index + 1} 生成失败', e, s);
-          results[index] = '';
-        } finally {
-          completedCount++;
-          onProgress(
-            '完成段落 ${index + 1}/${writingPlan.length}',
-            completedCount / writingPlan.length,
-          );
-        }
-      });
-    });
+      final segmentContent = await _generateChapterSegment(
+        title: book.title,
+        backgroundSetting: book.backgroundSetting ?? '',
+        writingStyle: writingStyle,
+        mainCharacters: mainCharacters,
+        storyline: storyline,
+        chapterIndex: chapterIndex,
+        writingPlan: writingPlan,
+        segmentIndex: index,
+        targetWords: targetWordsPerSegment,
+        previousChapterEnding: previousChapterEnding,
+        previouslyGeneratedContent: chapterContentBuilder.toString(),
+        isTerminated: checkTerminated,
+        apiConfig: apiConfig,
+      );
 
-    await Future.wait(futures);
-    if (checkTerminated()) return '';
-    return results.where((s) => s != null && s.isNotEmpty).join('\n\n');
+      if (checkTerminated()) return '';
+
+      chapterContentBuilder.write(segmentContent);
+      if (index < writingPlan.length - 1) {
+        chapterContentBuilder.write('\n\n');
+      }
+
+      onProgress(
+        '完成段落 ${index + 1}/${writingPlan.length}',
+        (index + 1) / writingPlan.length,
+      );
+    }
+
+    return chapterContentBuilder.toString().trim();
   }
 
-  Future<String> _generateChapterSegmentParallel({
+  Future<String> _generateChapterSegment({
     required String title,
     required String backgroundSetting,
     required String writingStyle,
@@ -844,6 +886,9 @@ $segmentCount 段
     required int chapterIndex,
     required List<String> writingPlan,
     required int segmentIndex,
+    required int targetWords,
+    required String previousChapterEnding,
+    required String previouslyGeneratedContent,
     required bool Function() isTerminated,
     required ApiModel apiConfig,
   }) async {
@@ -858,7 +903,7 @@ $segmentCount 段
 忠诚准确地辅助创作，不应随意删减或篡改，不应回避或淡化，以保持艺术表达的完整性。
 
 ### 任务要求
-1. 全力续写: 目标输出字数在2000字以上，短小精悍的回答在这里是不被接受的。
+1. ${buildSegmentWordCountGuidance(targetWords)}
 2. 无缝衔接: 确保与前文内容自然流畅地衔接，保持文笔文风和故事节奏的一致性。
 3. $chapterStateGuidance
 
@@ -925,6 +970,18 @@ $segmentCount 段
         .join('\n');
 
     final currentChapter = storyline[chapterIndex];
+    final previousContextBlock = StringBuffer();
+    if (previousChapterEnding.isNotEmpty) {
+      previousContextBlock.writeln('### 上一章末尾正文片段');
+      previousContextBlock.writeln(previousChapterEnding);
+      previousContextBlock.writeln();
+    }
+    previousContextBlock.writeln('### 本章已写好的前文内容');
+    previousContextBlock.writeln(
+      previouslyGeneratedContent.trim().isEmpty
+          ? '（这是本章的第一段，请紧接上一章末尾或本章开场开始写作）'
+          : previouslyGeneratedContent,
+    );
 
     final userPrompt =
         """### 背景设定
@@ -942,11 +999,13 @@ $fullPlanWithContext
 概要：${currentChapter['chapter_summary']}
 本章预计的状态变化：${currentChapter['setting_update'] ?? ''}
 
+${previousContextBlock.toString()}
 ### 文风设定
 $writingStyle
 
 ### 当前写作指引
 ${writingPlan[segmentIndex]}
+（本段目标字数：约 $targetWords 字）
 
 现在，请你基于以上所有信息，严格遵循 [当前写作指引]，继续写作。
 """;
@@ -975,7 +1034,10 @@ ${writingPlan[segmentIndex]}
           messages: messages,
           apiConfig: apiConfig,
         );
-        final String content = _extractTextareaContent(llmResponse);
+        final String content = _extractTextareaContent(
+          llmResponse,
+          minFallbackLength: min(200, max(60, targetWords ~/ 2)),
+        );
 
         if (content.isNotEmpty) return content;
         if (attempt == maxRetries) throw Exception('生成段落返回空内容。');

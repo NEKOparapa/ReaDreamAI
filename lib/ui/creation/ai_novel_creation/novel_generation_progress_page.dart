@@ -16,6 +16,7 @@ import '../../../models/book.dart';
 import '../../../models/bookshelf_entry.dart';
 import '../../../models/character_card_model.dart';
 import '../../../services/cache_manager/cache_manager.dart';
+import '../../../services/prompt_builder/novel_state_prompt.dart';
 import '../../../services/task_executor/novel_generator_service.dart';
 
 // 定义章节状态
@@ -28,12 +29,14 @@ class ChapterGenerationInfo {
   String? content;
   int charCount;
   double progress; // 用于追踪单章节进度
+  int completedSegments; // 已成功生成的段落数，用于断点精准续写
 
   ChapterGenerationInfo({
     this.status = ChapterStatus.pending,
     this.content,
     this.charCount = 0,
     this.progress = 0.0, // 默认值为0
+    this.completedSegments = 0,
   });
 }
 
@@ -93,6 +96,13 @@ class _NovelGenerationProgressPageState
     setState(() {
       _chapterInfos[index].content = content;
       _chapterInfos[index].charCount = content.length;
+    });
+  }
+
+  void _updateChapterSegmentCompleted(int index, int completedSegments) {
+    if (!mounted || _isTerminated) return;
+    setState(() {
+      _chapterInfos[index].completedSegments = completedSegments;
     });
   }
 
@@ -243,6 +253,8 @@ class _NovelGenerationProgressPageState
                       }
                     },
                     onContent: (content) => _updateChapterContent(i, content),
+                    onSegmentCompleted: (completed) =>
+                        _updateChapterSegmentCompleted(i, completed),
                     isTerminated: () => _isTerminated || !mounted,
                   );
 
@@ -277,6 +289,10 @@ class _NovelGenerationProgressPageState
                 if (mounted) {
                   _chapterInfos[i].content = partialContent;
                   _chapterInfos[i].charCount = partialContent.length;
+                  if (e['completedSegments'] is int) {
+                    _chapterInfos[i].completedSegments =
+                        e['completedSegments'] as int;
+                  }
                 }
               }
               LogService.instance.error('生成第 ${i + 1} 章时失败', error, s);
@@ -460,6 +476,8 @@ class _NovelGenerationProgressPageState
                     }
                   },
                   onContent: (content) => _updateChapterContent(i, content),
+                  onSegmentCompleted: (completed) =>
+                      _updateChapterSegmentCompleted(i, completed),
                   isTerminated: () => _isTerminated || !mounted,
                 );
 
@@ -491,6 +509,10 @@ class _NovelGenerationProgressPageState
               if (mounted) {
                 _chapterInfos[i].content = partialContent;
                 _chapterInfos[i].charCount = partialContent.length;
+                if (e['completedSegments'] is int) {
+                  _chapterInfos[i].completedSegments =
+                      e['completedSegments'] as int;
+                }
               }
             }
 
@@ -567,6 +589,7 @@ class _NovelGenerationProgressPageState
       _chapterInfos[index].content = null;
       _chapterInfos[index].charCount = 0;
       _chapterInfos[index].progress = 0.0;
+      _chapterInfos[index].completedSegments = 0;
       _hasError = _chapterInfos.any(
         (info) => info.status == ChapterStatus.error,
       );
@@ -599,6 +622,8 @@ class _NovelGenerationProgressPageState
               }
             },
             onContent: (content) => _updateChapterContent(index, content),
+            onSegmentCompleted: (completed) =>
+                _updateChapterSegmentCompleted(index, completed),
             isTerminated: () => _isTerminated || !mounted,
           );
 
@@ -625,6 +650,10 @@ class _NovelGenerationProgressPageState
         if (mounted) {
           _chapterInfos[index].content = partialContent;
           _chapterInfos[index].charCount = partialContent.length;
+          if (e['completedSegments'] is int) {
+            _chapterInfos[index].completedSegments =
+                e['completedSegments'] as int;
+          }
         }
       }
       LogService.instance.error('重新生成第 ${index + 1} 章时失败', error, s);
@@ -687,9 +716,21 @@ class _NovelGenerationProgressPageState
     );
 
     final String initialContent = _chapterInfos[index].content ?? '';
-    final double initialProgress = _chapterInfos[index].progress;
-    final segmentCount = max(1, (wordsPerChapter / 1500).ceil());
-    final startSegmentIndex = (initialProgress * segmentCount).floor();
+    final cachedPlan = NovelGeneratorService.instance.getChapterPlan(
+      widget.outline['title'],
+      index,
+    );
+    final segmentCount =
+        cachedPlan?.length ?? calculateChapterSegmentCount(wordsPerChapter);
+    final recordedCompleted = _chapterInfos[index].completedSegments;
+    final inferredFromProgress =
+        (_chapterInfos[index].progress * segmentCount).floor();
+    final rawStartIndex = initialContent.trim().isEmpty
+        ? 0
+        : (recordedCompleted > 0 ? recordedCompleted : inferredFromProgress);
+    final startSegmentIndex = rawStartIndex
+        .clamp(0, max(0, segmentCount - 1))
+        .toInt();
 
     _addLog(
       '将从第 ${startSegmentIndex + 1} / $segmentCount 段开始',
@@ -721,6 +762,8 @@ class _NovelGenerationProgressPageState
               }
             },
             onContent: (content) => _updateChapterContent(index, content),
+            onSegmentCompleted: (completed) =>
+                _updateChapterSegmentCompleted(index, completed),
             isTerminated: () => _isTerminated || !mounted,
           );
 
@@ -747,6 +790,10 @@ class _NovelGenerationProgressPageState
         if (mounted) {
           _chapterInfos[index].content = partialContent;
           _chapterInfos[index].charCount = partialContent.length;
+          if (e['completedSegments'] is int) {
+            _chapterInfos[index].completedSegments =
+                e['completedSegments'] as int;
+          }
         }
       }
       LogService.instance.error('续写第 ${index + 1} 章时失败', error, s);
@@ -760,7 +807,9 @@ class _NovelGenerationProgressPageState
     } finally {
       if (mounted && !_isTerminated) {
         final isStillGenerating = _chapterInfos.any(
-          (info) => info.status == ChapterStatus.generating,
+          (info) =>
+              info.status == ChapterStatus.generating ||
+              info.status == ChapterStatus.planning,
         );
         if (!isStillGenerating) {
           _isFinished = true;

@@ -1,8 +1,12 @@
 // lib/services/prompt_builder/llm_prompt_builder.dart
 
+import 'dart:convert';
+
 import '../../base/config_service.dart';
+import '../../models/book.dart';
 import '../../models/writing_prompt_preset.dart';
 import '../../models/character_card_model.dart';
+import 'novel_state_prompt.dart';
 
 class LlmPromptBuilder {
   final ConfigService _configService;
@@ -443,20 +447,96 @@ class LlmPromptBuilder {
     return (systemPrompt, messages);
   }
 
+  /// 构建整章重写时的书籍与前后章上下文块
+  String _buildBookContextForChapterRewrite({
+    Book? book,
+    int? chapterIndex,
+  }) {
+    if (book == null) return '';
+    final buffer = StringBuffer();
+    buffer.writeln('### 所属书籍信息');
+    buffer.writeln('书名：《${book.title}》');
+    if (book.backgroundSetting != null &&
+        book.backgroundSetting!.trim().isNotEmpty) {
+      buffer.writeln('\n### 背景设定\n${book.backgroundSetting!.trim()}');
+    }
+    if (book.writingStyle != null && book.writingStyle!.trim().isNotEmpty) {
+      buffer.writeln('\n### 文风设定\n${book.writingStyle!.trim()}');
+    }
+    if (book.characters != null && book.characters!.isNotEmpty) {
+      final charsJson = book.characters!.map((c) => c.toJson()).toList();
+      buffer.writeln('\n### 主要角色设定\n${jsonEncode(charsJson)}');
+    }
+
+    if (chapterIndex != null &&
+        chapterIndex >= 0 &&
+        chapterIndex < book.chapters.length) {
+      final storyline = book.chapters.asMap().entries.map((e) {
+        final ch = e.value;
+        return {
+          'chapter_id': e.key + 1,
+          'chapter_title': ch.title,
+          'chapter_summary': ch.chapterSummary ?? '',
+          'time_span': ch.timeSpan ?? '',
+          'setting_update': ch.settingUpdate ?? '',
+        };
+      }).toList();
+
+      final prevStates = buildPreviousStateChanges(storyline, chapterIndex);
+      if (prevStates.isNotEmpty) {
+        buffer.writeln('\n$prevStates');
+      }
+
+      if (chapterIndex > 0) {
+        final prevCh = book.chapters[chapterIndex - 1];
+        if (prevCh.chapterSummary != null &&
+            prevCh.chapterSummary!.trim().isNotEmpty) {
+          buffer.writeln(
+            '\n### 上一章（第 $chapterIndex 章「${prevCh.title}」）摘要\n${prevCh.chapterSummary!.trim()}',
+          );
+        }
+        final prevEnding = extractChapterTailExcerpt(
+          prevCh.lines.map((l) => l.text),
+          maxChars: 600,
+        );
+        if (prevEnding.isNotEmpty) {
+          buffer.writeln('\n### 上一章末尾片段（供衔接参考）\n$prevEnding');
+        }
+      }
+
+      if (chapterIndex + 1 < book.chapters.length) {
+        final nextCh = book.chapters[chapterIndex + 1];
+        if (nextCh.chapterSummary != null &&
+            nextCh.chapterSummary!.trim().isNotEmpty) {
+          buffer.writeln(
+            '\n### 下一章（第 ${chapterIndex + 2} 章「${nextCh.title}」）摘要（注意保持后续剧情可衔接）\n${nextCh.chapterSummary!.trim()}',
+          );
+        }
+      }
+    }
+    return '${buffer.toString().trim()}\n\n';
+  }
+
   /// 为章节重写生成规划的提示词
   (String, List<Map<String, String>>) buildForChapterRewritePlan({
     required String originalContent,
     required String userRequirement,
     required int paragraphCount,
+    Book? book,
+    int? chapterIndex,
   }) {
     final promptPreset = _configService.getWritingPromptPreset(
       WritingPromptStage.novelContent,
     );
     final systemPrompt = promptPreset.prependSystem("""    ### 任务描述
-    你的任务是根据用户的要求和原始章节内容，为重写该章节制定一个详细的写作规划。
+    你的任务是根据用户的要求、书籍整体设定和原始章节内容，为重写该章节制定一个详细的写作规划。
 
     ### 创作原则
     忠诚准确地辅助创作，不应随意删减或篡改，不应回避或淡化，以保持艺术表达的完整性。
+
+    ### 创作要求
+    1. 忠于设定：严格遵循提供的书籍世界观、主要角色设定、文风及前序章节状态变化。
+    2. 前后衔接：若提供了上一章结尾或下一章摘要，需确保重写后的情节不会破坏全书主线连贯性。
 
     ### 输出格式
     请严格按照以下JSON格式输出你的计划:
@@ -497,9 +577,14 @@ class LlmPromptBuilder {
 ```
 """;
 
+    final bookContextBlock = _buildBookContextForChapterRewrite(
+      book: book,
+      chapterIndex: chapterIndex,
+    );
+
     // 最终要发送给AI的真实请求
     final realUserPrompt = """
-    ### 原始章节内容 (作为参考):
+    $bookContextBlock### 原始章节内容 (作为参考):
     ---
     $originalContent
     ---
@@ -527,19 +612,22 @@ class LlmPromptBuilder {
     required String previouslyWrittenText,
     required List<String> fullWritingPlan,
     required int currentPlanIndex,
+    int targetWords = 2000,
+    Book? book,
+    int? chapterIndex,
   }) {
     final promptPreset = _configService.getWritingPromptPreset(
       WritingPromptStage.novelContent,
     );
     final systemPrompt = promptPreset.prependSystem("""### 任务描述
-你的任务是在了解已写好的上文和当前的写作大纲后，根据当前的写作指引，继续撰写后续故事。
+你的任务是在了解书籍整体设定、已写好的上文和当前的写作大纲后，根据当前的写作指引，继续撰写后续故事。
 
 ### 创作原则
 忠诚准确地辅助创作，不应随意删减或篡改，不应回避或淡化，以保持艺术表达的完整性。
 
 ### 创作要求
-1. 全力续写: 这是本章的一个重要部分，请对这个段落进行深入、详细的描写，不要吝啬笔墨。目标输出字数在2000字以上，请务必生成足够丰富的内容，短小精悍的回答在这里是不被接受的。
-2. 无缝衔接: 确保你的写作前文内容自然流畅地衔接，保持文风和故事节奏的一致性。
+1. ${buildSegmentWordCountGuidance(targetWords)}
+2. 无缝衔接: 确保你的写作与前文内容及书籍设定自然流畅地衔接，保持文风和故事节奏的一致性。
 3. 不要总结: 不要在段落结尾进行总结或预示下一段内容，保持故事的连贯性和悬念感。
 
 ### 输出格式
@@ -586,9 +674,14 @@ class LlmPromptBuilder {
 </textarea>
 """;
 
+    final bookContextBlock = _buildBookContextForChapterRewrite(
+      book: book,
+      chapterIndex: chapterIndex,
+    );
+
     // 真实的请求
     final realUserPrompt = """
-### 本章完整蓝图
+$bookContextBlock### 本章完整蓝图
 为了让你了解当前任务在整个章节中的位置，这是完整的写作计划
 ---
 $fullOutlineFormatted
@@ -601,6 +694,7 @@ ${previouslyWrittenText.isEmpty ? "(这是本章的第一段，请开始写作)"
 
 ### 当前写作指引:
 ${fullWritingPlan[currentPlanIndex]}
+（本段目标字数：约 $targetWords 字）
 
 现在，请你基于以上所有信息，严格遵循 **[当前写作指引]**，继续写作。
     """;
